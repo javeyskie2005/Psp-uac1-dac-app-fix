@@ -23,6 +23,9 @@ jobs:
           echo "PSPDEV=$HOME/pspdev" >> "$GITHUB_ENV"
           echo "$HOME/pspdev/bin" >> "$GITHUB_PATH"
 
+      - name: Build kernel PRX (usb_dac_kern.prx)
+        run: make -f Makefile.prx
+
       - name: Build EBOOT.PBP
         run: make
 
@@ -30,6 +33,7 @@ jobs:
         run: |
           mkdir -p dist/PSP_USB_DAC
           cp EBOOT.PBP dist/PSP_USB_DAC/
+          cp usb_dac_kern.prx dist/PSP_USB_DAC/
           ls -l dist/PSP_USB_DAC
 
       - name: Upload build

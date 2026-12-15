@@ -110,6 +110,8 @@ static const char *variant_names[NUM_VARIANTS] = {
     "C flat: AC + one AS alt, extras, OUT ",
     "D CONTROL: old v4 layout, IN ep 0x81 ",
     "E old v4 layout, but OUT ep 0x01     ",
+    "F flat, NO endpoint at all (test)    ",
+    "G flat, BULK endpoint, no extras     ",
 };
 
 static void draw(void)
@@ -180,6 +182,7 @@ int main(int argc, char **argv)
     memset((void *)&sh, 0, sizeof(sh));
     for (int i = 0; i < ST_COUNT; i++) sh.ret[i] = ST_NOT_DONE;
     sh.applied = -1;
+    sh.variant = 5;            /* start on F: the first test to run */
     draw();
 
     SceUID aud = sceKernelCreateThread("audio_out", audio_thread, 0x12, 0x8000, 0, NULL);

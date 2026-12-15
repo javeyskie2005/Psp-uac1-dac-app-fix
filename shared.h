@@ -21,7 +21,7 @@ enum {
 
 #define ST_NOT_DONE 0x7EADBEEF
 
-#define NUM_VARIANTS 5
+#define NUM_VARIANTS 7
 #define RING_SZ      32768          /* power of two */
 
 typedef struct {

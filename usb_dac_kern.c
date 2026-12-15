@@ -111,9 +111,12 @@ static void build_legacy(uac_set_t *s, int out_ep)
  * The firmware serialises that array in order, so the host should see all of them.
  *   A = alt0 + alt1 + audio extras      B = same, no audio extras
  *   C = only one AudioStreaming setting (endpoint in alt 0) + audio extras */
-static void build_flat(uac_set_t *s, int variant)
+static void build_flat(uac_set_t *s, int variant, int hs)
 {
-    const int extras  = (variant != 1);
+    /* F (5) = no extras, and NO endpoint at all;  G (6) = no extras, BULK endpoint */
+    const int no_ep   = (variant == 5);
+    const int bulk    = (variant == 6);
+    const int extras  = (variant != 1 && variant != 5 && variant != 6);
     const int two_alt = (variant != 2);
 
     memset(s, 0, sizeof(*s));
@@ -123,7 +126,7 @@ static void build_flat(uac_set_t *s, int variant)
     memcpy(s->cs_ep, k_cs_ep, sizeof(k_cs_ep));
 
     const int ndesc = two_alt ? 3 : 2;
-    int total = 9 + ndesc * 9 + 7;
+    int total = 9 + ndesc * 9 + (no_ep ? 0 : 7);
     if (extras) total += 30 + 18 + 7;
 
     uint8_t cd[9] = { 9, 0x02, (uint8_t)(total & 0xFF), (uint8_t)(total >> 8), 2, 1, 0, 0x80, 0x32 };
@@ -146,14 +149,16 @@ static void build_flat(uac_set_t *s, int variant)
         n = 1;
     }
     /* [last] AudioStreaming with the isochronous OUT endpoint */
-    uint8_t a1[9] = { 9, 0x04, 1, (uint8_t)(two_alt ? 1 : 0), 1, 0x01, 0x02, 0x00, 0 };
+    uint8_t a1[9] = { 9, 0x04, 1, (uint8_t)(two_alt ? 1 : 0), (uint8_t)(no_ep ? 0 : 1), 0x01, 0x02, 0x00, 0 };
     memcpy(s->ifd_as[n], a1, 9);
     put32(&s->ifd_as[n][12], (uint32_t)s->endp);
     put32(&s->ifd_as[n][16], extras ? (uint32_t)s->as_extra : 0);
     put32(&s->ifd_as[n][20], extras ? 18 : 0);
 
     /* isochronous OUT endpoint 0x01 (host -> PSP) */
-    uint8_t ep[8] = { 7, 0x05, 0x01, 0x01, RX_SZ - 12, 0x00, 1, 0 };
+    uint16_t mps = bulk ? (hs ? 512 : 64) : (RX_SZ - 12);
+    uint8_t ep[8] = { 7, 0x05, 0x01, (uint8_t)(bulk ? 0x02 : 0x01), (uint8_t)(mps & 0xFF), (uint8_t)(mps >> 8),
+                      (uint8_t)(bulk ? 0 : 1), 0 };
     memcpy(s->endp, ep, 8);
     put32(&s->endp[8],  extras ? (uint32_t)s->cs_ep : 0);
     put32(&s->endp[12], extras ? 7 : 0);
@@ -168,11 +173,11 @@ static void build_flat(uac_set_t *s, int variant)
     s->cfg[3] = (uint32_t)s->endp;
 }
 
-static void build_set(uac_set_t *s, int variant)
+static void build_set(uac_set_t *s, int variant, int hs)
 {
     if (variant == 3) { build_legacy(s, 0); return; }
     if (variant == 4) { build_legacy(s, 1); return; }
-    build_flat(s, variant);
+    build_flat(s, variant, hs);
 }
 
 static struct StringDescriptor g_str_product __attribute__((aligned(16))) = {
@@ -358,8 +363,8 @@ static void apply_variant(int v)
     sh->rx_calls = 0; sh->rx_bytes = 0; sh->rx_zero = 0; sh->rx_qerr = 0;
     sh->ring_wr = sh->ring_rd = 0;
 
-    build_set(&g_set[0], v);
-    build_set(&g_set[1], v);
+    build_set(&g_set[0], v, 1);
+    build_set(&g_set[1], v, 0);
     sceKernelDcacheWritebackAll();
 
     g_uac1_driver.devp_hi  = g_set[0].devdesc;

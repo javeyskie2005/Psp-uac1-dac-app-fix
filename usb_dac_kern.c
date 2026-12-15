@@ -105,13 +105,16 @@ static void build_legacy(uac_set_t *s, int out_ep)
     s->cfg[3] = (uint32_t)s->endp;
 }
 
-static void build_set(uac_set_t *s, int variant)
+/* Variants A/B/C ("flat"): same shape as the layout the firmware accepts (D/E),
+ * but the single "settings" entry now points at a CONTIGUOUS array holding every
+ * interface descriptor in order: [AudioControl, AudioStreaming alt0, alt1].
+ * The firmware serialises that array in order, so the host should see all of them.
+ *   A = alt0 + alt1 + audio extras      B = same, no audio extras
+ *   C = only one AudioStreaming setting (endpoint in alt 0) + audio extras */
+static void build_flat(uac_set_t *s, int variant)
 {
-    if (variant == 3) { build_legacy(s, 0); return; }
-    if (variant == 4) { build_legacy(s, 1); return; }
-    if (variant == 5) variant = 2;            /* F = layout C, but with func28 = NULL */
-    const int extras  = (variant != 2);   /* C = structure only, no audio extras */
-    const int two_alt = (variant != 1);   /* B = single alt setting (endpoint in alt 0) */
+    const int extras  = (variant != 1);
+    const int two_alt = (variant != 2);
 
     memset(s, 0, sizeof(*s));
     memcpy(s->devdesc, k_dev_desc, sizeof(k_dev_desc));
@@ -119,54 +122,57 @@ static void build_set(uac_set_t *s, int variant)
     memcpy(s->as_extra, k_as_extra, sizeof(k_as_extra));
     memcpy(s->cs_ep, k_cs_ep, sizeof(k_cs_ep));
 
-    int total = 9 + 9 + (two_alt ? 9 : 0) + 9 + 7;
+    const int ndesc = two_alt ? 3 : 2;
+    int total = 9 + ndesc * 9 + 7;
     if (extras) total += 30 + 18 + 7;
 
-    /* config descriptor */
     uint8_t cd[9] = { 9, 0x02, (uint8_t)(total & 0xFF), (uint8_t)(total >> 8), 2, 1, 0, 0x80, 0x32 };
     memcpy(s->confdesc, cd, 9);
-    put32(&s->confdesc[12], (uint32_t)s->settings);
-    /* config extra: none */
+    put32(&s->confdesc[12], (uint32_t)s->settings[0]);
 
-    /* AudioControl interface 0 */
+    /* [0] AudioControl */
     uint8_t ac[9] = { 9, 0x04, 0, 0, 0, 0x01, 0x01, 0x00, 0 };
     memcpy(s->ifd_ac, ac, 9);
-    put32(&s->ifd_ac[12], 0);
+    put32(&s->ifd_ac[12], (uint32_t)s->endp);
     put32(&s->ifd_ac[16], extras ? (uint32_t)s->ac_extra : 0);
     put32(&s->ifd_ac[20], extras ? 30 : 0);
 
-    /* AudioStreaming interface 1 */
-    int n_as = 0;
+    int n = 0;
     if (two_alt) {
-        uint8_t a0[9] = { 9, 0x04, 1, 0, 0, 0x01, 0x02, 0x00, 0 };       /* alt 0: no bandwidth */
+        /* [1] AudioStreaming alt 0 (no endpoint) */
+        uint8_t a0[9] = { 9, 0x04, 1, 0, 0, 0x01, 0x02, 0x00, 0 };
         memcpy(s->ifd_as[0], a0, 9);
-        n_as = 1;
+        put32(&s->ifd_as[0][12], (uint32_t)s->endp);
+        n = 1;
     }
-    uint8_t a1[9] = { 9, 0x04, 1, (uint8_t)(two_alt ? 1 : 0), 1, 0x01, 0x02, 0x00, 0 };  /* streaming alt */
-    memcpy(s->ifd_as[n_as], a1, 9);
-    put32(&s->ifd_as[n_as][12], (uint32_t)s->endp);
-    put32(&s->ifd_as[n_as][16], extras ? (uint32_t)s->as_extra : 0);
-    put32(&s->ifd_as[n_as][20], extras ? 18 : 0);
-    n_as++;
+    /* [last] AudioStreaming with the isochronous OUT endpoint */
+    uint8_t a1[9] = { 9, 0x04, 1, (uint8_t)(two_alt ? 1 : 0), 1, 0x01, 0x02, 0x00, 0 };
+    memcpy(s->ifd_as[n], a1, 9);
+    put32(&s->ifd_as[n][12], (uint32_t)s->endp);
+    put32(&s->ifd_as[n][16], extras ? (uint32_t)s->as_extra : 0);
+    put32(&s->ifd_as[n][20], extras ? 18 : 0);
 
-    /* isochronous OUT endpoint 0x01 (host -> PSP), adaptive */
-    uint8_t ep[8] = { 7, 0x05, 0x01, 0x09, RX_SZ - 12, 0x00, 1, 0 };     /* 180 bytes max */
+    /* isochronous OUT endpoint 0x01 (host -> PSP) */
+    uint8_t ep[8] = { 7, 0x05, 0x01, 0x01, RX_SZ - 12, 0x00, 1, 0 };
     memcpy(s->endp, ep, 8);
     put32(&s->endp[8],  extras ? (uint32_t)s->cs_ep : 0);
     put32(&s->endp[12], extras ? 7 : 0);
 
-    /* settings array: one entry per interface */
-    s->settings[0][0] = (uint32_t)s->ifd_ac;
+    s->settings[0][0] = (uint32_t)s->ifd_ac;     /* start of the contiguous array */
     s->settings[0][1] = 0;
-    s->settings[0][2] = 1;
-    s->settings[1][0] = (uint32_t)s->ifd_as;
-    s->settings[1][1] = 0;
-    s->settings[1][2] = (uint32_t)n_as;
+    s->settings[0][2] = (uint32_t)ndesc;
 
     s->cfg[0] = (uint32_t)s->confdesc;
-    s->cfg[1] = (uint32_t)s->settings;
+    s->cfg[1] = (uint32_t)s->settings[0];
     s->cfg[2] = (uint32_t)s->ifd_ac;
     s->cfg[3] = (uint32_t)s->endp;
+}
+
+static void build_set(uac_set_t *s, int variant)
+{
+    if (variant == 3) { build_legacy(s, 0); return; }
+    if (variant == 4) { build_legacy(s, 1); return; }
+    build_flat(s, variant);
 }
 
 static struct StringDescriptor g_str_product __attribute__((aligned(16))) = {
@@ -356,7 +362,6 @@ static void apply_variant(int v)
     build_set(&g_set[1], v);
     sceKernelDcacheWritebackAll();
 
-    g_uac1_driver.func28   = (v == 5) ? NULL : usb_changesetting;
     g_uac1_driver.devp_hi  = g_set[0].devdesc;
     g_uac1_driver.confp_hi = g_set[0].cfg;
     g_uac1_driver.devp     = g_set[1].devdesc;

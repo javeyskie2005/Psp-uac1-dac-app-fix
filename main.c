@@ -105,9 +105,12 @@ static const char *step_names[ST_COUNT] = {
 };
 
 static const char *variant_names[NUM_VARIANTS] = {
-    "A full UAC: alt0+alt1, audio extras",
-    "B single alt (endpoint in alt0)    ",
-    "C structure only, no audio extras  ",
+    "A full UAC: alt0+alt1, audio extras  ",
+    "B single alt (endpoint in alt0)      ",
+    "C structure only, no audio extras    ",
+    "D CONTROL: old v4 layout, IN ep 0x81 ",
+    "E old v4 layout, but OUT ep 0x01     ",
+    "F like C, but func28 = NULL          ",
 };
 
 static void draw(void)

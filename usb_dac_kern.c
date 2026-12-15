@@ -72,8 +72,44 @@ static uac_set_t g_set[2] __attribute__((aligned(64)));   /* [0] hi-speed, [1] f
 
 static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 
+/* Variants D/E: the v4 layout that the firmware is KNOWN to accept at start-up
+ * (one "interfaces" entry whose 2nd/3rd words are {ifblock2*, 2}).  D keeps the
+ * old IN endpoint 0x81, E uses the OUT endpoint 0x01 we really want. */
+static void build_legacy(uac_set_t *s, int out_ep)
+{
+    memset(s, 0, sizeof(*s));
+    memcpy(s->devdesc, k_dev_desc, sizeof(k_dev_desc));
+
+    uint8_t cd[9] = { 9, 0x02, 34, 0, 2, 1, 0, 0x80, 0x32 };
+    memcpy(s->confdesc, cd, 9);
+    put32(&s->confdesc[12], (uint32_t)s->settings[0]);
+
+    uint8_t ac[9] = { 9, 0x04, 0, 0, 0, 0x01, 0x01, 0x00, 0 };
+    memcpy(s->ifd_ac, ac, 9);
+    put32(&s->ifd_ac[12], (uint32_t)s->endp);
+
+    uint8_t as[9] = { 9, 0x04, 1, 0, 1, 0x01, 0x02, 0x00, 0 };
+    memcpy(s->ifd_as[1], as, 9);            /* ifd_as[0] stays zero, like the old pad bytes */
+    put32(&s->ifd_as[1][12], (uint32_t)s->endp);
+
+    uint8_t ep[8] = { 7, 0x05, (uint8_t)(out_ep ? 0x01 : 0x81), 0x01, RX_SZ - 12, 0x00, 1, 0 };
+    memcpy(s->endp, ep, 8);
+
+    s->settings[0][0] = (uint32_t)s->ifd_ac;
+    s->settings[0][1] = (uint32_t)s->ifd_as[1];
+    s->settings[0][2] = 2;
+
+    s->cfg[0] = (uint32_t)s->confdesc;
+    s->cfg[1] = (uint32_t)s->settings[0];
+    s->cfg[2] = (uint32_t)s->ifd_ac;
+    s->cfg[3] = (uint32_t)s->endp;
+}
+
 static void build_set(uac_set_t *s, int variant)
 {
+    if (variant == 3) { build_legacy(s, 0); return; }
+    if (variant == 4) { build_legacy(s, 1); return; }
+    if (variant == 5) variant = 2;            /* F = layout C, but with func28 = NULL */
     const int extras  = (variant != 2);   /* C = structure only, no audio extras */
     const int two_alt = (variant != 1);   /* B = single alt setting (endpoint in alt 0) */
 
@@ -320,6 +356,7 @@ static void apply_variant(int v)
     build_set(&g_set[1], v);
     sceKernelDcacheWritebackAll();
 
+    g_uac1_driver.func28   = (v == 5) ? NULL : usb_changesetting;
     g_uac1_driver.devp_hi  = g_set[0].devdesc;
     g_uac1_driver.confp_hi = g_set[0].cfg;
     g_uac1_driver.devp     = g_set[1].devdesc;
@@ -347,9 +384,11 @@ static void apply_variant(int v)
     r = sceUsbActivate(USB_PID_PSP_DAC);
     FINISH(ST_ACTIVATE, r);
 
-    sh->applied = v;
-    sh->step = ST_RUNNING;
-    sh->ret[ST_RUNNING] = 0;
+    if (r >= 0) {
+        sh->applied = v;
+        sh->step = ST_RUNNING;
+        sh->ret[ST_RUNNING] = 0;
+    }
 }
 
 static int usb_ctl_thread(SceSize args, void *argp)
